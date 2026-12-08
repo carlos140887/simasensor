@@ -5,9 +5,6 @@
      CONFIGURAÇÃO
      ============================================================ */
   const CFG = {
-    API_URL: '',
-    ARQUIVO: 'medicoes.json?v=2026-10-15-1',
-
     // ===== Medições ao vivo do ESP32 (Netlify Function deste mesmo site) =====
     API_VIVO: '/api/medicoes',
     DIAS_VIVO: 120,              // quantos dias buscar do banco
@@ -960,12 +957,15 @@
     FIM = D.length ? Math.max(...D.map(T)) : Date.now();
     cache.clear();
 
-    const aviso = $('#aviso');
-    if (aviso) {
-      aviso.textContent = D.length
-        ? `${D.length.toLocaleString('pt-BR')} medições disponíveis.`
-        : 'Nenhuma medição disponível.';
+    // Se o parque escolhido ainda não tem medições no banco, abre no parque com a leitura mais recente
+    if (D.length && !D.some(m => m.parque === S.park)) {
+      const recente = D.reduce((a, b) => (T(b) > T(a) ? b : a));
+      S.park = recente.parque;
+      S.sel = new Set([recente.parque]);
     }
+
+    const aviso = $('#aviso');
+    if (aviso && !D.length) aviso.textContent = 'Nenhuma medição no banco dos sensores ainda.';
     render();
   }
 
@@ -1016,9 +1016,6 @@
 
   render();
 
-  const embutido = window.SIMA_DADOS;
-  const listaDe = json => Array.isArray(json) ? json : (json?.medicoes || []);
-
   // Busca as medições do ESP32 guardadas no Netlify (função /api/medicoes)
   // 1ª vez: todo o período; depois: só os últimos 2 dias (mais leve), somando ao que já foi carregado
   const vivoMapa = new Map();
@@ -1033,45 +1030,38 @@
     return [...vivoMapa.values()];
   }
 
-  // Dados fixos do site (histórico): medicoes.json + dados.js
-  const base = fetch(CFG.API_URL || CFG.ARQUIVO)
-    .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
-    .then(json => [...listaDe(embutido), ...listaDe(json)])
-    .catch(err => {
-      console.warn('SIMA: usando dados locais.', err);
-      return listaDe(embutido);
-    });
-
   let aoVivo = false, erroBanco = '';
   async function atualizar() {
-    const hist = await base;
     let vivo = [];
     try {
       erroBanco = '';
       vivo = await carregarVivo();
       aoVivo = !!CFG.API_VIVO;
     } catch (err) {
-      console.warn('SIMA: banco dos sensores indisponível; mostrando só o histórico.', err);
+      console.warn('SIMA: banco dos sensores indisponível.', err);
       aoVivo = false;
       erroBanco = String(err && err.message || err);
     }
-    if (!hist.length && !vivo.length) throw new Error('sem dados');
-    aceitar({ medicoes: [...hist, ...vivo] });
+    // Só as medições guardadas no banco dos sensores (Netlify)
+    if (!aoVivo) throw new Error(erroBanco || 'sem conexão');
+    aceitar({ medicoes: vivo });
     const aviso = $('#aviso');
-    if (aviso && !aoVivo && erroBanco) {
-      aviso.textContent = `${D.length.toLocaleString('pt-BR')} medições (só histórico) · ⚠ sem conexão com o banco dos sensores: ${erroBanco}`;
-    }
-    if (aviso && aoVivo) {
-      aviso.textContent = `${D.length.toLocaleString('pt-BR')} medições · dados ao vivo dos sensores` +
-        ` (${vivo.length.toLocaleString('pt-BR')} do banco) · atualizado às ${hora(Date.now())}.`;
+    if (aviso && D.length) {
+      aviso.classList.remove('erro');
+      aviso.textContent = `Dados ao vivo dos sensores · atualizado às ${hora(Date.now())}`;
     }
   }
 
-  atualizar().catch(err => {
+  function semConexao(err) {
     console.warn('SIMA: falha ao carregar medições.', err);
     const aviso = $('#aviso');
-    if (aviso) aviso.textContent = 'Não foi possível carregar as medições.';
-    render();
-  });
-  if (CFG.ATUALIZAR_MS) setInterval(() => { if (!document.hidden) atualizar().catch(() => {}); }, CFG.ATUALIZAR_MS);
+    if (!aviso) return;
+    aviso.classList.add('erro');
+    aviso.textContent = D.length
+      ? `Sem conexão com o banco dos sensores. Mostrando os dados de ${quando(FIM)}; nova tentativa em 1 minuto.`
+      : 'Sem conexão com o banco dos sensores. Nova tentativa em 1 minuto.';
+  }
+
+  atualizar().catch(err => { semConexao(err); render(); });
+  if (CFG.ATUALIZAR_MS) setInterval(() => { if (!document.hidden) atualizar().catch(semConexao); }, CFG.ATUALIZAR_MS);
 })();
